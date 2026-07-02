@@ -1,180 +1,106 @@
 import Phaser from 'phaser';
+import { Player } from '../entities/Player.js';
+import { GridSystem } from '../systems/GridSystem.js';
+import { SaveSystem } from '../systems/SaveSystem.js';
+import { EventBus, EVENTS } from '../systems/EventBus.js';
+import { PLAYER } from '../config/constants.js';
 
 export class GameScene extends Phaser.Scene {
   constructor() {
     super('GameScene');
-    this.tileSize = 40;
-    this.gridWidth = 20;
-    this.gridHeight = 15;
-    this.grid = [];
-  }
-
-  preload() {
   }
 
   create() {
-    // Colors
-    this.colors = {
-      grass: 0x3a9d23,
-      tilled: 0x7b5e3d,
-      watered: 0x4e3b26,
-      plant_seed: 0xffff00,
-      plant_growing: 0xadff2f,
-      plant_ready: 0xff4500
-    };
+    // Start UI Scene concurrently
+    this.scene.launch('UIScene');
 
-    // Initialize Grid
-    for (let y = 0; y < this.gridHeight; y++) {
-      this.grid[y] = [];
-      for (let x = 0; x < this.gridWidth; x++) {
-        const tile = {
-          x,
-          y,
-          state: 'grass',
-          plant: null,
-          sprite: this.add.rectangle(
-            x * this.tileSize + this.tileSize / 2,
-            y * this.tileSize + this.tileSize / 2,
-            this.tileSize - 2,
-            this.tileSize - 2,
-            this.colors.grass
-          )
-        };
-        this.grid[y][x] = tile;
-      }
-    }
+    // Initialize Systems
+    this.gridSystem = new GridSystem(this);
+    this.playerEntity = new Player(this, 400, 300);
 
-    // Player setup
-    this.player = this.add.rectangle(400, 300, 24, 24, 0x00ff00);
-    this.physics.add.existing(this.player);
-    this.player.body.setCollideWorldBounds(true);
+    // Camera setup
+    this.cameras.main.setBackgroundColor('#000000');
+    // Note: If the map was larger than the screen, we would do:
+    // this.cameras.main.startFollow(this.playerEntity.sprite);
 
-    // Controls
-    this.cursors = this.input.keyboard.createCursorKeys();
-    this.wasd = this.input.keyboard.addKeys({
-      up: Phaser.Input.Keyboard.KeyCodes.W,
-      down: Phaser.Input.Keyboard.KeyCodes.S,
-      left: Phaser.Input.Keyboard.KeyCodes.A,
-      right: Phaser.Input.Keyboard.KeyCodes.D,
-      space: Phaser.Input.Keyboard.KeyCodes.SPACE,
-      p: Phaser.Input.Keyboard.KeyCodes.P,
-      e: Phaser.Input.Keyboard.KeyCodes.E,
-      h: Phaser.Input.Keyboard.KeyCodes.H
+    // Controls for Actions and Saving
+    this.actionKeys = this.input.keyboard.addKeys({
+      process: Phaser.Input.Keyboard.KeyCodes.SPACE, // Till
+      plant: Phaser.Input.Keyboard.KeyCodes.P,
+      energize: Phaser.Input.Keyboard.KeyCodes.E, // Water
+      extract: Phaser.Input.Keyboard.KeyCodes.H, // Harvest
+      save: Phaser.Input.Keyboard.KeyCodes.O,
+      load: Phaser.Input.Keyboard.KeyCodes.I
     });
 
-    // UI
-    this.uiContainer = this.add.container(10, 10);
-    const bg = this.add.rectangle(0, 0, 300, 120, 0x000000, 0.7).setOrigin(0);
-    this.instructions = this.add.text(10, 10, 'WASD: Move\nSpace: Till\nP: Plant\nE: Water\nH: Harvest', {
-      fontSize: '16px',
-      fill: '#fff'
-    });
-    this.statusText = this.add.text(10, 95, 'Tile: Grass', {
-      fontSize: '14px',
-      fill: '#0f0'
-    });
-    this.uiContainer.add([bg, this.instructions, this.statusText]);
-    this.uiContainer.setScrollFactor(0); // Keep UI on screen
-  }
-
-  getCurrentTile() {
-    const x = Math.floor(this.player.x / this.tileSize);
-    const y = Math.floor(this.player.y / this.tileSize);
-    if (y >= 0 && y < this.gridHeight && x >= 0 && x < this.gridWidth) {
-      return this.grid[y][x];
-    }
-    return null;
+    // Tracking last hovered tile for UI updates
+    this.lastHoveredTile = null;
   }
 
   update(time, delta) {
-    const speed = 160;
-    this.player.body.setVelocity(0);
+    this.playerEntity.update(time, delta);
+    this.gridSystem.update(delta);
 
-    if (this.cursors.left.isDown || this.wasd.left.isDown) {
-      this.player.body.setVelocityX(-speed);
-    } else if (this.cursors.right.isDown || this.wasd.right.isDown) {
-      this.player.body.setVelocityX(speed);
+    // Determine current tile
+    const pos = this.playerEntity.getPosition();
+    const currentTile = this.gridSystem.getTileAt(pos.x, pos.y);
+
+    if (currentTile !== this.lastHoveredTile) {
+      this.lastHoveredTile = currentTile;
+      EventBus.emit(EVENTS.TILE_HOVER_CHANGED, currentTile);
     }
 
-    if (this.cursors.up.isDown || this.wasd.up.isDown) {
-      this.player.body.setVelocityY(-speed);
-    } else if (this.cursors.down.isDown || this.wasd.down.isDown) {
-      this.player.body.setVelocityY(speed);
-    }
-
-    // Interactions
-    const currentTile = this.getCurrentTile();
+    // Handle interactions
     if (currentTile) {
-      // Update status text
-      let status = `Tile: ${currentTile.state}`;
-      if (currentTile.plant) {
-        const stages = ['Seed', 'Growing', 'Ready'];
-        status += ` | Plant: ${stages[currentTile.plant.stage]}`;
-      }
-      this.statusText.setText(status);
-
-      // Till
-      if (Phaser.Input.Keyboard.JustDown(this.wasd.space)) {
-        if (currentTile.state === 'grass') {
-          currentTile.state = 'tilled';
-          currentTile.sprite.setFillStyle(this.colors.tilled);
-        }
-      }
-      // Plant
-      if (Phaser.Input.Keyboard.JustDown(this.wasd.p)) {
-        if ((currentTile.state === 'tilled' || currentTile.state === 'watered') && !currentTile.plant) {
-          currentTile.plant = {
-            stage: 0,
-            progress: 0,
-            sprite: this.add.circle(
-              currentTile.x * this.tileSize + this.tileSize / 2,
-              currentTile.y * this.tileSize + this.tileSize / 2,
-              5,
-              this.colors.plant_seed
-            )
-          };
-        }
-      }
-      // Water
-      if (Phaser.Input.Keyboard.JustDown(this.wasd.e)) {
-        if (currentTile.state === 'tilled') {
-          currentTile.state = 'watered';
-          currentTile.sprite.setFillStyle(this.colors.watered);
-        }
-      }
-      // Harvest
-      if (Phaser.Input.Keyboard.JustDown(this.wasd.h)) {
-        if (currentTile.plant && currentTile.plant.stage === 2) {
-          currentTile.plant.sprite.destroy();
-          currentTile.plant = null;
-          // Optionally revert tile to tilled
-          currentTile.state = 'tilled';
-          currentTile.sprite.setFillStyle(this.colors.tilled);
-        }
-      }
-    } else {
-      this.statusText.setText('Tile: Outside');
-    }
-
-    // Growth Cycle
-    for (let y = 0; y < this.gridHeight; y++) {
-      for (let x = 0; x < this.gridWidth; x++) {
-        const tile = this.grid[y][x];
-        if (tile.plant && tile.state === 'watered' && tile.plant.stage < 2) {
-          tile.plant.progress += delta;
-          if (tile.plant.progress > 5000) {
-            tile.plant.stage++;
-            tile.plant.progress = 0;
-
-            if (tile.plant.stage === 1) {
-              tile.plant.sprite.setFillStyle(this.colors.plant_growing);
-              tile.plant.sprite.setRadius(8);
-            } else if (tile.plant.stage === 2) {
-              tile.plant.sprite.setFillStyle(this.colors.plant_ready);
-              tile.plant.sprite.setRadius(12);
-            }
+      // We only consume energy if the action actually successfully happened.
+      if (Phaser.Input.Keyboard.JustDown(this.actionKeys.process)) {
+        if (this.playerEntity.energy >= PLAYER.ENERGY_COST_TOOL) {
+          if (this.gridSystem.processTile(currentTile)) {
+            this.playerEntity.consumeEnergy(PLAYER.ENERGY_COST_TOOL);
           }
         }
+      }
+
+      if (Phaser.Input.Keyboard.JustDown(this.actionKeys.plant)) {
+        if (this.playerEntity.energy >= PLAYER.ENERGY_COST_TOOL) {
+          if (this.gridSystem.plantSpore(currentTile)) {
+            this.playerEntity.consumeEnergy(PLAYER.ENERGY_COST_TOOL);
+          }
+        }
+      }
+
+      if (Phaser.Input.Keyboard.JustDown(this.actionKeys.energize)) {
+        if (this.playerEntity.energy >= PLAYER.ENERGY_COST_TOOL) {
+          if (this.gridSystem.energizeTile(currentTile)) {
+             this.playerEntity.consumeEnergy(PLAYER.ENERGY_COST_TOOL);
+          }
+        }
+      }
+
+      if (Phaser.Input.Keyboard.JustDown(this.actionKeys.extract)) {
+        if (this.playerEntity.energy >= PLAYER.ENERGY_COST_TOOL) {
+          if (this.gridSystem.extractResource(currentTile)) {
+            this.playerEntity.consumeEnergy(PLAYER.ENERGY_COST_TOOL);
+          }
+        }
+      }
+    }
+
+    // Save/Load
+    if (Phaser.Input.Keyboard.JustDown(this.actionKeys.save)) {
+      SaveSystem.save(
+        { x: this.playerEntity.sprite.x, y: this.playerEntity.sprite.y, energy: this.playerEntity.energy },
+        this.gridSystem.serialize()
+      );
+    }
+
+    if (Phaser.Input.Keyboard.JustDown(this.actionKeys.load)) {
+      const data = SaveSystem.load();
+      if (data) {
+        this.playerEntity.sprite.setPosition(data.player.x, data.player.y);
+        this.playerEntity.energy = data.player.energy;
+        EventBus.emit(EVENTS.PLAYER_ENERGY_CHANGED, this.playerEntity.energy, PLAYER.MAX_ENERGY);
+        this.gridSystem.deserialize(data.grid);
       }
     }
   }
